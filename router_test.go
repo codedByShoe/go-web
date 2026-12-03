@@ -139,7 +139,7 @@ func TestRouterHandleHandleFuncAndUse(t *testing.T) {
 
 func TestRouterFlexibleResponsesAndDirectWrites(t *testing.T) {
 	var reported []error
-	r := NewRouter(nil, WithErrorHandler(func(req *http.Request, err error) {
+	r := NewRouter(nil, WithErrorLogger(func(req *http.Request, err error) {
 		reported = append(reported, err)
 	}))
 
@@ -284,7 +284,7 @@ func TestRouterFlexibleResponsesAndDirectWrites(t *testing.T) {
 
 func TestRouterErrorHandling(t *testing.T) {
 	var reported []error
-	r := NewRouter(WithErrorHandler(func(req *http.Request, err error) {
+	r := NewRouter(WithErrorLogger(func(req *http.Request, err error) {
 		reported = append(reported, err)
 	}))
 
@@ -526,4 +526,175 @@ func TestRouterGroupAndMiddlewareCaching(t *testing.T) {
 	if recV2Del.Code != http.StatusNoContent {
 		t.Errorf("unexpected DELETE /api/v2/items/9: %d", recV2Del.Code)
 	}
+}
+
+func TestRouterCustomErrorHandlerAndStatusInterception(t *testing.T) {
+	t.Run("CustomHTMLPagesMux404_405_RedirectAndRecoverPanic", func(t *testing.T) {
+		var logged []error
+		r := NewRouter(
+			WithErrorLogger(func(req *http.Request, err error) {
+				logged = append(logged, err)
+			}),
+			WithErrorHandler(func(w http.ResponseWriter, req *http.Request, err error) {
+				switch ErrorStatus(err) {
+				case http.StatusNotFound:
+					_ = HTML(http.StatusNotFound, "<h1>404 Page</h1>").Respond(w, req)
+				case http.StatusInternalServerError:
+					_ = HTML(http.StatusInternalServerError, "<h1>500 Page</h1>").Respond(w, req)
+				default:
+					DefaultErrorHandler(w, req, err)
+				}
+			}),
+		)
+		r.Use(RecoverPanic(r.ErrorHandler()))
+
+		r.Get("/only-get", func(w http.ResponseWriter, req *http.Request) (Response, error) {
+			return Text(http.StatusOK, "ok"), nil
+		})
+		r.Get("/dir/", func(w http.ResponseWriter, req *http.Request) (Response, error) {
+			return Text(http.StatusOK, "dir"), nil
+		})
+		r.Get("/teapot", func(w http.ResponseWriter, req *http.Request) (any, error) {
+			return nil, NewStatusError(http.StatusTeapot, "short and stout")
+		})
+		r.Get("/panic", func(w http.ResponseWriter, req *http.Request) (any, error) {
+			panic("kaboom")
+		})
+
+		// 404 from http.ServeMux renders custom HTML 404 page.
+		rec404 := httptest.NewRecorder()
+		r.ServeHTTP(rec404, httptest.NewRequest(http.MethodGet, "/does-not-exist", nil))
+		if rec404.Code != http.StatusNotFound {
+			t.Fatalf("expected 404, got %d", rec404.Code)
+		}
+		if ct := rec404.Header().Get("Content-Type"); ct != "text/html; charset=utf-8" {
+			t.Errorf("expected HTML Content-Type, got %q", ct)
+		}
+		if rec404.Body.String() != "<h1>404 Page</h1>" {
+			t.Errorf("expected custom 404 HTML, got %q", rec404.Body.String())
+		}
+
+		// 405 from http.ServeMux preserves Allow header and falls back to DefaultErrorHandler JSON.
+		rec405 := httptest.NewRecorder()
+		r.ServeHTTP(rec405, httptest.NewRequest(http.MethodPost, "/only-get", nil))
+		if rec405.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("expected 405, got %d", rec405.Code)
+		}
+		if allow := rec405.Header().Get("Allow"); !strings.Contains(allow, http.MethodGet) {
+			t.Errorf("expected Allow header containing GET, got %q", allow)
+		}
+		if rec405.Body.String() != `{"error":"Method Not Allowed"}` {
+			t.Errorf("expected JSON 405 body, got %q", rec405.Body.String())
+		}
+
+		// Trailing-slash redirect (307 for method-specific ServeMux route) must NOT be intercepted.
+		recRedirect := httptest.NewRecorder()
+		r.ServeHTTP(recRedirect, httptest.NewRequest(http.MethodGet, "/dir", nil))
+		if recRedirect.Code != http.StatusTemporaryRedirect || recRedirect.Header().Get("Location") != "/dir/" {
+			t.Errorf("expected 307 redirect to /dir/, got %d %q", recRedirect.Code, recRedirect.Header().Get("Location"))
+		}
+
+		// Fallback to DefaultErrorHandler for custom status.
+		recTeapot := httptest.NewRecorder()
+		r.ServeHTTP(recTeapot, httptest.NewRequest(http.MethodGet, "/teapot", nil))
+		if recTeapot.Code != http.StatusTeapot || recTeapot.Body.String() != `{"error":"short and stout"}` {
+			t.Errorf("unexpected teapot response: %d %q", recTeapot.Code, recTeapot.Body.String())
+		}
+
+		// Panic goes through RecoverPanic(r.ErrorHandler()) -> WithErrorLogger + custom 500 HTML page.
+		logged = nil
+		recPanic := httptest.NewRecorder()
+		r.ServeHTTP(recPanic, httptest.NewRequest(http.MethodGet, "/panic", nil))
+		if recPanic.Code != http.StatusInternalServerError || recPanic.Body.String() != "<h1>500 Page</h1>" {
+			t.Errorf("expected custom 500 HTML, got %d %q", recPanic.Code, recPanic.Body.String())
+		}
+		if len(logged) != 1 || !errors.Is(logged[0], ErrPanic) {
+			t.Errorf("expected ErrPanic passed to WithErrorLogger, got %v", logged)
+		}
+	})
+
+	t.Run("WithInterceptStatusSpecificCodes", func(t *testing.T) {
+		r := NewRouter(
+			WithErrorHandler(nil), // should safely preserve DefaultErrorHandler
+			WithInterceptStatus(http.StatusNotFound, http.StatusForbidden, http.StatusOK),
+		)
+
+		files := fstest.MapFS{"app.txt": {Data: []byte("asset")}}
+		r.Handle("GET /static/", http.StripPrefix("/static/", Static(false, "", files)))
+
+		r.HandleFunc("GET /raw-forbidden", func(w http.ResponseWriter, req *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			w.WriteHeader(http.StatusOK) // second WriteHeader must be ignored
+			_, _ = w.Write([]byte("raw forbidden text"))
+		})
+		r.HandleFunc("GET /raw-bad-request", func(w http.ResponseWriter, req *http.Request) {
+			http.Error(w, "raw bad request", http.StatusBadRequest)
+		})
+		r.HandleFunc("GET /raw-ok", func(w http.ResponseWriter, req *http.Request) {
+			rc := http.NewResponseController(w)
+			_ = rc.Flush()
+			_, _ = w.Write([]byte("raw ok"))
+		})
+
+		// Intercepted 404 from Static.
+		recStatic404 := httptest.NewRecorder()
+		r.ServeHTTP(recStatic404, httptest.NewRequest(http.MethodGet, "/static/missing.txt", nil))
+		if recStatic404.Code != http.StatusNotFound || recStatic404.Body.String() != `{"error":"Not Found"}` {
+			t.Errorf("expected intercepted JSON 404, got %d %q", recStatic404.Code, recStatic404.Body.String())
+		}
+
+		// Intercepted 403 from raw HandleFunc.
+		rec403 := httptest.NewRecorder()
+		r.ServeHTTP(rec403, httptest.NewRequest(http.MethodGet, "/raw-forbidden", nil))
+		if rec403.Code != http.StatusForbidden || rec403.Body.String() != `{"error":"Forbidden"}` {
+			t.Errorf("expected intercepted JSON 403, got %d %q", rec403.Code, rec403.Body.String())
+		}
+
+		// Unlisted 400 passes through untouched.
+		rec400 := httptest.NewRecorder()
+		r.ServeHTTP(rec400, httptest.NewRequest(http.MethodGet, "/raw-bad-request", nil))
+		if rec400.Code != http.StatusBadRequest || strings.TrimSpace(rec400.Body.String()) != "raw bad request" {
+			t.Errorf("expected raw 400 passthrough, got %d %q", rec400.Code, rec400.Body.String())
+		}
+
+		// 200 is ignored by WithInterceptStatus and ResponseController.Unwrap works.
+		recOK := httptest.NewRecorder()
+		r.ServeHTTP(recOK, httptest.NewRequest(http.MethodGet, "/raw-ok", nil))
+		if recOK.Code != http.StatusOK || recOK.Body.String() != "raw ok" || !recOK.Flushed {
+			t.Errorf("expected raw 200 passthrough with flush, got %d %q flushed=%v", recOK.Code, recOK.Body.String(), recOK.Flushed)
+		}
+	})
+
+	t.Run("WithInterceptStatusAll400To599", func(t *testing.T) {
+		var logged []error
+		r := NewRouter(
+			WithErrorLogger(func(req *http.Request, err error) {
+				logged = append(logged, err)
+			}),
+			WithInterceptStatus(),
+		)
+
+		g := r.Group("/raw")
+		g.HandleFunc("GET /unavailable", func(w http.ResponseWriter, req *http.Request) {
+			http.Error(w, "downstream down", http.StatusServiceUnavailable)
+		})
+		g.HandleFunc("GET /plain", func(w http.ResponseWriter, req *http.Request) {
+			_, _ = w.Write([]byte("plain"))
+		})
+
+		rec503 := httptest.NewRecorder()
+		r.ServeHTTP(rec503, httptest.NewRequest(http.MethodGet, "/raw/unavailable", nil))
+		if rec503.Code != http.StatusServiceUnavailable || rec503.Body.String() != `{"error":"Service Unavailable"}` {
+			t.Errorf("expected intercepted 503 JSON, got %d %q", rec503.Code, rec503.Body.String())
+		}
+		if len(logged) != 1 || ErrorStatus(logged[0]) != http.StatusServiceUnavailable {
+			t.Errorf("expected 503 logged, got %v", logged)
+		}
+
+		recPlain := httptest.NewRecorder()
+		r.ServeHTTP(recPlain, httptest.NewRequest(http.MethodGet, "/raw/plain", nil))
+		if recPlain.Code != http.StatusOK || recPlain.Body.String() != "plain" {
+			t.Errorf("expected 200 plain, got %d %q", recPlain.Code, recPlain.Body.String())
+		}
+	})
 }

@@ -96,3 +96,18 @@ func UnprocessableEntity(msg string, fields Bag) *StatusError {
 		Fields:  fields,
 	}
 }
+
+// ErrorStatus returns the HTTP status code associated with err, or 0 if err is nil.
+// Non-StatusError errors and StatusErrors with Code == 0 map to 500 Internal Server Error.
+func ErrorStatus(err error) int {
+	if err == nil {
+		return 0
+	}
+
+	var se *StatusError
+	if errors.As(err, &se) && se != nil && se.Code != 0 {
+		return se.Code
+	}
+
+	return http.StatusInternalServerError
+}

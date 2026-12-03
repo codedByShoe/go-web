@@ -1,6 +1,7 @@
 package web_test
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -89,4 +90,33 @@ func ExampleForm() {
 	fmt.Println(form.IsValid(), form.String("username"), form.Int("age"), form.Bool("active"))
 	// Output:
 	// true ada_lovelace 36 true
+}
+
+func ExampleWithErrorHandler() {
+	r := web.NewRouter(
+		web.WithErrorHandler(func(w http.ResponseWriter, r *http.Request, err error) {
+			switch web.ErrorStatus(err) {
+			case http.StatusNotFound:
+				_ = web.HTML(http.StatusNotFound, "<h1>Not Found</h1>").Respond(w, r)
+			case http.StatusInternalServerError:
+				_ = web.HTML(http.StatusInternalServerError, "<h1>Server Error</h1>").Respond(w, r)
+			default:
+				web.DefaultErrorHandler(w, r, err)
+			}
+		}),
+	)
+
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/missing", nil))
+
+	fmt.Println(rec.Code, rec.Body.String())
+	// Output:
+	// 404 <h1>Not Found</h1>
+}
+
+func ExampleMapNotFound() {
+	err := web.MapNotFound(sql.ErrNoRows, "user not found")
+	fmt.Println(web.ErrorStatus(err), err)
+	// Output:
+	// 404 user not found
 }

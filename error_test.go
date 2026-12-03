@@ -116,3 +116,25 @@ func TestStatusErrorConstructors(t *testing.T) {
 		})
 	}
 }
+
+func TestErrorStatus(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"Nil", nil, 0},
+		{"StatusErrorWithCode", NotFound("missing"), http.StatusNotFound},
+		{"StatusErrorZeroCode", &StatusError{Message: "oops"}, http.StatusInternalServerError},
+		{"WrappedStatusError", fmt.Errorf("wrap: %w", Forbidden("nope")), http.StatusForbidden},
+		{"PlainError", errors.New("boom"), http.StatusInternalServerError},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := ErrorStatus(tt.err); got != tt.want {
+				t.Errorf("ErrorStatus(%v) = %d, want %d", tt.err, got, tt.want)
+			}
+		})
+	}
+}
