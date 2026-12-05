@@ -1,4 +1,4 @@
-package web
+package db
 
 import (
 	"context"
@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	web "github.com/codedbyshoe/go-web"
 )
 
 type fakeDBConfig struct {
@@ -35,7 +37,7 @@ var (
 )
 
 func init() {
-	sql.Register("webtest", &fakeDriver{})
+	sql.Register("dbtest", &fakeDriver{})
 }
 
 func registerFakeDB(t *testing.T, cfg *fakeDBConfig) string {
@@ -43,7 +45,7 @@ func registerFakeDB(t *testing.T, cfg *fakeDBConfig) string {
 
 	fakeDBMu.Lock()
 	fakeDBSeq++
-	dsn := fmt.Sprintf("webtest-%d", fakeDBSeq)
+	dsn := fmt.Sprintf("dbtest-%d", fakeDBSeq)
 	fakeDBMap[dsn] = cfg
 	fakeDBMu.Unlock()
 
@@ -142,13 +144,13 @@ func (r *fakeRows) Next(dest []driver.Value) error {
 	return io.EOF
 }
 
-func TestOpenDB(t *testing.T) {
+func TestOpen(t *testing.T) {
 	t.Run("SuccessWithDefaultsAndOptions", func(t *testing.T) {
 		dsn := registerFakeDB(t, &fakeDBConfig{})
 
-		db, err := OpenDB(
+		sqlDB, err := Open(
 			context.Background(),
-			"webtest",
+			"dbtest",
 			dsn,
 			nil,
 			WithMaxOpenConns(10),
@@ -158,17 +160,17 @@ func TestOpenDB(t *testing.T) {
 			WithPingTimeout(0),
 		)
 		if err != nil {
-			t.Fatalf("unexpected OpenDB error: %v", err)
+			t.Fatalf("unexpected Open error: %v", err)
 		}
-		defer func() { _ = db.Close() }()
+		defer func() { _ = sqlDB.Close() }()
 
-		if stats := db.Stats(); stats.MaxOpenConnections != 10 {
+		if stats := sqlDB.Stats(); stats.MaxOpenConnections != 10 {
 			t.Errorf("expected MaxOpenConnections=10, got %d", stats.MaxOpenConnections)
 		}
 	})
 
 	t.Run("UnknownDriverError", func(t *testing.T) {
-		_, err := OpenDB(context.Background(), "nonexistent-driver", "")
+		_, err := Open(context.Background(), "nonexistent-driver", "")
 		if err == nil {
 			t.Fatal("expected sql.Open error for unknown driver")
 		}
@@ -177,9 +179,9 @@ func TestOpenDB(t *testing.T) {
 	t.Run("PingFailureClosesDB", func(t *testing.T) {
 		dsn := registerFakeDB(t, &fakeDBConfig{pingErr: errors.New("ping refused")})
 
-		db, err := OpenDB(context.Background(), "webtest", dsn)
+		sqlDB, err := Open(context.Background(), "dbtest", dsn)
 		if err == nil || err.Error() != "ping refused" {
-			t.Fatalf("expected ping refused error, got db=%v err=%v", db, err)
+			t.Fatalf("expected ping refused error, got db=%v err=%v", sqlDB, err)
 		}
 	})
 }
@@ -188,13 +190,13 @@ func TestWithTxAndWithTxOptions(t *testing.T) {
 	t.Run("CommitSuccess", func(t *testing.T) {
 		cfg := &fakeDBConfig{}
 		dsn := registerFakeDB(t, cfg)
-		db, err := OpenDB(context.Background(), "webtest", dsn)
+		sqlDB, err := Open(context.Background(), "dbtest", dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = db.Close() }()
+		defer func() { _ = sqlDB.Close() }()
 
-		err = WithTx(context.Background(), db, func(tx *sql.Tx) error {
+		err = WithTx(context.Background(), sqlDB, func(tx *sql.Tx) error {
 			_, execErr := tx.ExecContext(context.Background(), "INSERT INTO t VALUES (1)")
 			return execErr
 		})
@@ -209,13 +211,13 @@ func TestWithTxAndWithTxOptions(t *testing.T) {
 	t.Run("BeginTxError", func(t *testing.T) {
 		cfg := &fakeDBConfig{beginErr: errors.New("begin failed")}
 		dsn := registerFakeDB(t, cfg)
-		db, err := OpenDB(context.Background(), "webtest", dsn)
+		sqlDB, err := Open(context.Background(), "dbtest", dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = db.Close() }()
+		defer func() { _ = sqlDB.Close() }()
 
-		err = WithTxOptions(context.Background(), db, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) error {
+		err = WithTxOptions(context.Background(), sqlDB, &sql.TxOptions{ReadOnly: true}, func(tx *sql.Tx) error {
 			return nil
 		})
 		if err == nil || err.Error() != "begin failed" {
@@ -226,14 +228,14 @@ func TestWithTxAndWithTxOptions(t *testing.T) {
 	t.Run("CallbackErrorRollsBack", func(t *testing.T) {
 		cfg := &fakeDBConfig{}
 		dsn := registerFakeDB(t, cfg)
-		db, err := OpenDB(context.Background(), "webtest", dsn)
+		sqlDB, err := Open(context.Background(), "dbtest", dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = db.Close() }()
+		defer func() { _ = sqlDB.Close() }()
 
 		boom := errors.New("constraint failed")
-		err = WithTx(context.Background(), db, func(tx *sql.Tx) error {
+		err = WithTx(context.Background(), sqlDB, func(tx *sql.Tx) error {
 			return boom
 		})
 		if !errors.Is(err, boom) {
@@ -249,13 +251,13 @@ func TestWithTxAndWithTxOptions(t *testing.T) {
 		rbErr := errors.New("rollback failed")
 		cfg := &fakeDBConfig{rollbackErr: rbErr}
 		dsn := registerFakeDB(t, cfg)
-		db, err := OpenDB(context.Background(), "webtest", dsn)
+		sqlDB, err := Open(context.Background(), "dbtest", dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = db.Close() }()
+		defer func() { _ = sqlDB.Close() }()
 
-		err = WithTx(context.Background(), db, func(tx *sql.Tx) error {
+		err = WithTx(context.Background(), sqlDB, func(tx *sql.Tx) error {
 			return fnErr
 		})
 		if !errors.Is(err, fnErr) || !errors.Is(err, rbErr) {
@@ -266,11 +268,11 @@ func TestWithTxAndWithTxOptions(t *testing.T) {
 	t.Run("PanicRollsBackAndRepanics", func(t *testing.T) {
 		cfg := &fakeDBConfig{}
 		dsn := registerFakeDB(t, cfg)
-		db, err := OpenDB(context.Background(), "webtest", dsn)
+		sqlDB, err := Open(context.Background(), "dbtest", dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = db.Close() }()
+		defer func() { _ = sqlDB.Close() }()
 
 		defer func() {
 			r := recover()
@@ -282,7 +284,7 @@ func TestWithTxAndWithTxOptions(t *testing.T) {
 			}
 		}()
 
-		_ = WithTx(context.Background(), db, func(tx *sql.Tx) error {
+		_ = WithTx(context.Background(), sqlDB, func(tx *sql.Tx) error {
 			panic("tx panic")
 		})
 	})
@@ -290,13 +292,13 @@ func TestWithTxAndWithTxOptions(t *testing.T) {
 	t.Run("CommitError", func(t *testing.T) {
 		cfg := &fakeDBConfig{commitErr: errors.New("commit failed")}
 		dsn := registerFakeDB(t, cfg)
-		db, err := OpenDB(context.Background(), "webtest", dsn)
+		sqlDB, err := Open(context.Background(), "dbtest", dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = db.Close() }()
+		defer func() { _ = sqlDB.Close() }()
 
-		err = WithTx(context.Background(), db, func(tx *sql.Tx) error {
+		err = WithTx(context.Background(), sqlDB, func(tx *sql.Tx) error {
 			return nil
 		})
 		if err == nil || err.Error() != "commit failed" {
@@ -322,19 +324,19 @@ func TestQueryOneQueryAllAndMapNotFound(t *testing.T) {
 			rows:    [][]driver.Value{{int64(1), "Ada"}},
 		}
 		dsn := registerFakeDB(t, cfg)
-		db, err := OpenDB(context.Background(), "webtest", dsn)
+		sqlDB, err := Open(context.Background(), "dbtest", dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = db.Close() }()
+		defer func() { _ = sqlDB.Close() }()
 
-		u, err := QueryOne(context.Background(), db, scanUser, "SELECT id, name FROM users WHERE id = 1")
+		u, err := QueryOne(context.Background(), sqlDB, scanUser, "SELECT id, name FROM users WHERE id = 1")
 		if err != nil || u.ID != 1 || u.Name != "Ada" {
 			t.Fatalf("unexpected QueryOne result: %+v err=%v", u, err)
 		}
 
 		// Reset rows by updating cfg.rows and testing inside WithTx (DBTX compatibility).
-		err = WithTx(context.Background(), db, func(tx *sql.Tx) error {
+		err = WithTx(context.Background(), sqlDB, func(tx *sql.Tx) error {
 			txUser, txErr := QueryOne(context.Background(), tx, scanUser, "SELECT id, name FROM users WHERE id = 1")
 			if txErr != nil || txUser.Name != "Ada" {
 				t.Errorf("unexpected tx QueryOne: %+v err=%v", txUser, txErr)
@@ -349,13 +351,13 @@ func TestQueryOneQueryAllAndMapNotFound(t *testing.T) {
 	t.Run("QueryOneNoRows", func(t *testing.T) {
 		cfg := &fakeDBConfig{columns: []string{"id", "name"}}
 		dsn := registerFakeDB(t, cfg)
-		db, err := OpenDB(context.Background(), "webtest", dsn)
+		sqlDB, err := Open(context.Background(), "dbtest", dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = db.Close() }()
+		defer func() { _ = sqlDB.Close() }()
 
-		_, err = QueryOne(context.Background(), db, scanUser, "SELECT id, name FROM users WHERE id = 99")
+		_, err = QueryOne(context.Background(), sqlDB, scanUser, "SELECT id, name FROM users WHERE id = 99")
 		if !errors.Is(err, sql.ErrNoRows) {
 			t.Fatalf("expected sql.ErrNoRows, got %v", err)
 		}
@@ -367,19 +369,19 @@ func TestQueryOneQueryAllAndMapNotFound(t *testing.T) {
 			rows:    [][]driver.Value{{int64(1), "Ada"}, {int64(2), "Grace"}},
 		}
 		dsn := registerFakeDB(t, cfg)
-		db, err := OpenDB(context.Background(), "webtest", dsn)
+		sqlDB, err := Open(context.Background(), "dbtest", dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = db.Close() }()
+		defer func() { _ = sqlDB.Close() }()
 
-		users, err := QueryAll(context.Background(), db, scanUser, "SELECT id, name FROM users")
+		users, err := QueryAll(context.Background(), sqlDB, scanUser, "SELECT id, name FROM users")
 		if err != nil || len(users) != 2 || users[1].Name != "Grace" {
 			t.Fatalf("unexpected QueryAll result: %+v err=%v", users, err)
 		}
 
 		cfg.rows = nil
-		empty, err := QueryAll(context.Background(), db, scanUser, "SELECT id, name FROM users")
+		empty, err := QueryAll(context.Background(), sqlDB, scanUser, "SELECT id, name FROM users")
 		if err != nil || len(empty) != 0 {
 			t.Fatalf("expected empty slice, got %+v err=%v", empty, err)
 		}
@@ -387,7 +389,7 @@ func TestQueryOneQueryAllAndMapNotFound(t *testing.T) {
 
 	t.Run("QueryAllErrors", func(t *testing.T) {
 		cfgQueryErr := &fakeDBConfig{queryErr: errors.New("syntax error")}
-		db1, err := OpenDB(context.Background(), "webtest", registerFakeDB(t, cfgQueryErr))
+		db1, err := Open(context.Background(), "dbtest", registerFakeDB(t, cfgQueryErr))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -401,7 +403,7 @@ func TestQueryOneQueryAllAndMapNotFound(t *testing.T) {
 			columns: []string{"id", "name"},
 			rows:    [][]driver.Value{{int64(1), "Ada"}},
 		}
-		db2, err := OpenDB(context.Background(), "webtest", registerFakeDB(t, cfgScanErr))
+		db2, err := Open(context.Background(), "dbtest", registerFakeDB(t, cfgScanErr))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -419,7 +421,7 @@ func TestQueryOneQueryAllAndMapNotFound(t *testing.T) {
 			rows:        [][]driver.Value{{int64(1), "Ada"}},
 			rowsNextErr: errors.New("stream broken"),
 		}
-		db3, err := OpenDB(context.Background(), "webtest", registerFakeDB(t, cfgIterErr))
+		db3, err := Open(context.Background(), "dbtest", registerFakeDB(t, cfgIterErr))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -436,7 +438,7 @@ func TestQueryOneQueryAllAndMapNotFound(t *testing.T) {
 		}
 
 		mapped := MapNotFound(fmt.Errorf("query user: %w", sql.ErrNoRows), "user not found")
-		if ErrorStatus(mapped) != 404 || mapped.Error() != "user not found" {
+		if web.ErrorStatus(mapped) != 404 || mapped.Error() != "user not found" {
 			t.Errorf("expected 404 StatusError, got %v", mapped)
 		}
 

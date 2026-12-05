@@ -20,7 +20,9 @@ Requires Go 1.27 or newer.
 - **Body Decoding & Form Validation**: `DecodeBody` with media-type and size checks, plus `Form` supporting JSON and `application/x-www-form-urlencoded` requests, typed accessors (`String`, `Int`, `Float`, `Bool`), and `Bag` errors.
 - **Structured Logging**: `NewLogger` built on `log/slog` with colored dev output (`NO_COLOR` aware) or JSON output.
 - **Graceful Server Runner**: `NewServer`, `Serve`, and `ServeListener` with safe default timeouts and `SIGINT`/`SIGTERM` shutdown.
-- **Zero-Dependency `database/sql` Helpers**: `OpenDB` with pool defaults and ping timeout, `DBTX`, `Scanner`, `WithTx` / `WithTxOptions` (panic-safe rollback), `QueryOne`, `QueryAll`, and `MapNotFound`.
+- **Database Helpers (`go-web/db`)**: `db.Open` with pool defaults and ping timeout, `db.DBTX`, `db.Scanner`, `db.WithTx` / `db.WithTxOptions` (panic-safe rollback), `db.QueryOne`, `db.QueryAll`, and `db.MapNotFound`.
+- **Vite Asset Integration (`go-web/vite`)**: Dev-server HMR detection via `hot` file (`IsRunningHot`, `HotURL`), production manifest resolution (`Asset`, `CSS`, `Preload`, `ManifestHash`) for both `manifest.json` and `.vite/manifest.json` on disk or `fs.FS`, HTML tag helpers (`Tags`, `ReactRefresh`), and `InertiaSSRURL`.
+- **Inertia.js Adapter (`go-web/inertia`)**: Full HTML root template and JSON XHR responses (`Render`, `RenderWithStatus`, `Response` `web.Responder`), asset-version & redirect middleware (`Middleware`), `Location` / `Back`, shared/view/template-func helpers, partial reloads, deferred/rescued/optional/always/merge/deep-merge/prepend/scroll/once props, flash & history controls, and optional Node SSR (`EnableSSR`, `EnableSSRWithDefault`).
 
 ## Quickstart
 
@@ -85,25 +87,93 @@ func main() {
 }
 ```
 
+## Vite & Inertia.js Example
+
+```go
+package main
+
+import (
+	"embed"
+	"net/http"
+
+	"github.com/codedbyshoe/go-web"
+	"github.com/codedbyshoe/go-web/inertia"
+	"github.com/codedbyshoe/go-web/vite"
+)
+
+//go:embed public templates
+var assetsFS embed.FS
+
+func setupRouter() (*web.Router, error) {
+	v := vite.New("public", "build", assetsFS)
+	version, err := v.ManifestHash()
+	if err != nil && !v.IsRunningHot() {
+		return nil, err
+	}
+
+	im := inertia.New("http://localhost:8080", "templates/app.gohtml", version, assetsFS)
+	im.ShareFunc("vite", v.Tags)
+	im.ShareFunc("reactRefresh", v.ReactRefresh)
+
+	r := web.NewRouter()
+	r.Use(im.Middleware)
+
+	r.Get("/", func(w http.ResponseWriter, r *http.Request) (*inertia.Response, error) {
+		return im.Response("Home", inertia.Props{
+			"greeting": "Hello from go-web",
+			"stats":    inertia.Defer(func() any { return map[string]int{"users": 42} }),
+		}), nil
+	})
+
+	r.Handle("/build/", web.Static(v.IsRunningHot(), "public", assetsFS))
+	return r, nil
+}
+```
+
+Root template (`templates/app.gohtml`):
+
+```html
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	{{ if .ssr }}{{ raw .ssr.Head }}{{ end }}
+	{{ reactRefresh }}
+	{{ vite "resources/js/app.tsx" }}
+</head>
+<body>
+	{{ if .ssr }}
+		{{ raw .ssr.Body }}
+	{{ else }}
+		<script data-page="app" type="application/json">{{ marshal .page }}</script>
+		<div id="app"></div>
+	{{ end }}
+</body>
+</html>
+```
+
 ## Database Helpers Example
 
 ```go
-db, err := web.OpenDB(ctx, "pgx", dsn)
+import "github.com/codedbyshoe/go-web/db"
+
+sqlDB, err := db.Open(ctx, "pgx", dsn)
 if err != nil {
 	log.Fatal(err)
 }
-defer db.Close()
+defer sqlDB.Close()
 
-user, err := web.QueryOne(ctx, db, func(s web.Scanner) (User, error) {
+user, err := db.QueryOne(ctx, sqlDB, func(s db.Scanner) (User, error) {
 	var u User
 	err := s.Scan(&u.ID, &u.Email)
 	return u, err
 }, "SELECT id, email FROM users WHERE id = $1", id)
 if err != nil {
-	return nil, web.MapNotFound(err, "user not found")
+	return nil, db.MapNotFound(err, "user not found")
 }
 
-err = web.WithTx(ctx, db, func(tx *sql.Tx) error {
+err = db.WithTx(ctx, sqlDB, func(tx *sql.Tx) error {
 	_, err := tx.ExecContext(ctx, "UPDATE accounts SET balance = balance - $1 WHERE id = $2", 100, fromID)
 	return err
 })

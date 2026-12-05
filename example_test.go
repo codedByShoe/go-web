@@ -1,7 +1,6 @@
 package web_test
 
 import (
-	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -112,11 +111,4 @@ func ExampleWithErrorHandler() {
 	fmt.Println(rec.Code, rec.Body.String())
 	// Output:
 	// 404 <h1>Not Found</h1>
-}
-
-func ExampleMapNotFound() {
-	err := web.MapNotFound(sql.ErrNoRows, "user not found")
-	fmt.Println(web.ErrorStatus(err), err)
-	// Output:
-	// 404 user not found
 }

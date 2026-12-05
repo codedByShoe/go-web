@@ -1,26 +1,28 @@
-package web
+package db
 
 import (
 	"context"
 	"database/sql"
 	"errors"
 	"time"
+
+	web "github.com/codedbyshoe/go-web"
 )
 
 const (
-	// DefaultDBMaxOpenConns is the default maximum number of open connections to the database.
-	DefaultDBMaxOpenConns = 25
-	// DefaultDBMaxIdleConns is the default maximum number of idle connections in the pool.
-	DefaultDBMaxIdleConns = 25
-	// DefaultDBConnMaxLifetime is the default maximum lifetime of a database connection.
-	DefaultDBConnMaxLifetime = 5 * time.Minute
-	// DefaultDBConnMaxIdleTime is the default maximum idle time of a database connection.
-	DefaultDBConnMaxIdleTime = 5 * time.Minute
-	// DefaultDBPingTimeout is the default timeout for the initial OpenDB PingContext check.
-	DefaultDBPingTimeout = 5 * time.Second
+	// DefaultMaxOpenConns is the default maximum number of open connections to the database.
+	DefaultMaxOpenConns = 25
+	// DefaultMaxIdleConns is the default maximum number of idle connections in the pool.
+	DefaultMaxIdleConns = 25
+	// DefaultConnMaxLifetime is the default maximum lifetime of a database connection.
+	DefaultConnMaxLifetime = 5 * time.Minute
+	// DefaultConnMaxIdleTime is the default maximum idle time of a database connection.
+	DefaultConnMaxIdleTime = 5 * time.Minute
+	// DefaultPingTimeout is the default timeout for the initial Open PingContext check.
+	DefaultPingTimeout = 5 * time.Second
 )
 
-type dbConfig struct {
+type config struct {
 	maxOpenConns    int
 	maxIdleConns    int
 	connMaxLifetime time.Duration
@@ -28,54 +30,54 @@ type dbConfig struct {
 	pingTimeout     time.Duration
 }
 
-// DBOption configures pool and ping settings for OpenDB.
-type DBOption func(*dbConfig)
+// Option configures pool and ping settings for Open.
+type Option func(*config)
 
 // WithMaxOpenConns sets db.SetMaxOpenConns.
-func WithMaxOpenConns(n int) DBOption {
-	return func(cfg *dbConfig) {
+func WithMaxOpenConns(n int) Option {
+	return func(cfg *config) {
 		cfg.maxOpenConns = n
 	}
 }
 
 // WithMaxIdleConns sets db.SetMaxIdleConns.
-func WithMaxIdleConns(n int) DBOption {
-	return func(cfg *dbConfig) {
+func WithMaxIdleConns(n int) Option {
+	return func(cfg *config) {
 		cfg.maxIdleConns = n
 	}
 }
 
 // WithConnMaxLifetime sets db.SetConnMaxLifetime.
-func WithConnMaxLifetime(d time.Duration) DBOption {
-	return func(cfg *dbConfig) {
+func WithConnMaxLifetime(d time.Duration) Option {
+	return func(cfg *config) {
 		cfg.connMaxLifetime = d
 	}
 }
 
 // WithConnMaxIdleTime sets db.SetConnMaxIdleTime.
-func WithConnMaxIdleTime(d time.Duration) DBOption {
-	return func(cfg *dbConfig) {
+func WithConnMaxIdleTime(d time.Duration) Option {
+	return func(cfg *config) {
 		cfg.connMaxIdleTime = d
 	}
 }
 
-// WithPingTimeout sets the timeout applied to the initial PingContext in OpenDB.
+// WithPingTimeout sets the timeout applied to the initial PingContext in Open.
 // A non-positive duration disables the extra timeout and uses ctx directly.
-func WithPingTimeout(d time.Duration) DBOption {
-	return func(cfg *dbConfig) {
+func WithPingTimeout(d time.Duration) Option {
+	return func(cfg *config) {
 		cfg.pingTimeout = d
 	}
 }
 
-// OpenDB opens a *sql.DB with sensible pool defaults and verifies connectivity
+// Open opens a *sql.DB with sensible pool defaults and verifies connectivity
 // via PingContext, closing the handle if the ping fails.
-func OpenDB(ctx context.Context, driver, dsn string, opts ...DBOption) (*sql.DB, error) {
-	cfg := &dbConfig{
-		maxOpenConns:    DefaultDBMaxOpenConns,
-		maxIdleConns:    DefaultDBMaxIdleConns,
-		connMaxLifetime: DefaultDBConnMaxLifetime,
-		connMaxIdleTime: DefaultDBConnMaxIdleTime,
-		pingTimeout:     DefaultDBPingTimeout,
+func Open(ctx context.Context, driver, dsn string, opts ...Option) (*sql.DB, error) {
+	cfg := &config{
+		maxOpenConns:    DefaultMaxOpenConns,
+		maxIdleConns:    DefaultMaxIdleConns,
+		connMaxLifetime: DefaultConnMaxLifetime,
+		connMaxIdleTime: DefaultConnMaxIdleTime,
+		pingTimeout:     DefaultPingTimeout,
 	}
 
 	for _, opt := range opts {
@@ -84,15 +86,15 @@ func OpenDB(ctx context.Context, driver, dsn string, opts ...DBOption) (*sql.DB,
 		}
 	}
 
-	db, err := sql.Open(driver, dsn)
+	sqlDB, err := sql.Open(driver, dsn)
 	if err != nil {
 		return nil, err
 	}
 
-	db.SetMaxOpenConns(cfg.maxOpenConns)
-	db.SetMaxIdleConns(cfg.maxIdleConns)
-	db.SetConnMaxLifetime(cfg.connMaxLifetime)
-	db.SetConnMaxIdleTime(cfg.connMaxIdleTime)
+	sqlDB.SetMaxOpenConns(cfg.maxOpenConns)
+	sqlDB.SetMaxIdleConns(cfg.maxIdleConns)
+	sqlDB.SetConnMaxLifetime(cfg.connMaxLifetime)
+	sqlDB.SetConnMaxIdleTime(cfg.connMaxIdleTime)
 
 	pingCtx := ctx
 	if cfg.pingTimeout > 0 {
@@ -101,12 +103,12 @@ func OpenDB(ctx context.Context, driver, dsn string, opts ...DBOption) (*sql.DB,
 		defer cancel()
 	}
 
-	if err := db.PingContext(pingCtx); err != nil {
-		_ = db.Close()
+	if err := sqlDB.PingContext(pingCtx); err != nil {
+		_ = sqlDB.Close()
 		return nil, err
 	}
 
-	return db, nil
+	return sqlDB, nil
 }
 
 // DBTX abstracts *sql.DB, *sql.Tx, and *sql.Conn so query helpers work
@@ -124,14 +126,14 @@ type Scanner interface {
 
 // WithTx executes fn inside a database transaction, rolling back on error or
 // panic and committing otherwise.
-func WithTx(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error) error {
-	return WithTxOptions(ctx, db, nil, fn)
+func WithTx(ctx context.Context, sqlDB *sql.DB, fn func(tx *sql.Tx) error) error {
+	return WithTxOptions(ctx, sqlDB, nil, fn)
 }
 
 // WithTxOptions executes fn inside a database transaction configured with opts,
 // rolling back on error or panic and committing otherwise.
-func WithTxOptions(ctx context.Context, db *sql.DB, opts *sql.TxOptions, fn func(tx *sql.Tx) error) (err error) {
-	tx, err := db.BeginTx(ctx, opts)
+func WithTxOptions(ctx context.Context, sqlDB *sql.DB, opts *sql.TxOptions, fn func(tx *sql.Tx) error) (err error) {
+	tx, err := sqlDB.BeginTx(ctx, opts)
 	if err != nil {
 		return err
 	}
@@ -159,14 +161,14 @@ func WithTxOptions(ctx context.Context, db *sql.DB, opts *sql.TxOptions, fn func
 }
 
 // QueryOne executes query expecting a single row and maps it via scan.
-func QueryOne[T any](ctx context.Context, db DBTX, scan func(Scanner) (T, error), query string, args ...any) (T, error) {
-	return scan(db.QueryRowContext(ctx, query, args...))
+func QueryOne[T any](ctx context.Context, q DBTX, scan func(Scanner) (T, error), query string, args ...any) (T, error) {
+	return scan(q.QueryRowContext(ctx, query, args...))
 }
 
 // QueryAll executes query and scans every row via scan, ensuring rows are
 // closed and rows.Err() is checked.
-func QueryAll[T any](ctx context.Context, db DBTX, scan func(Scanner) (T, error), query string, args ...any) ([]T, error) {
-	rows, err := db.QueryContext(ctx, query, args...)
+func QueryAll[T any](ctx context.Context, q DBTX, scan func(Scanner) (T, error), query string, args ...any) ([]T, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -191,10 +193,10 @@ func QueryAll[T any](ctx context.Context, db DBTX, scan func(Scanner) (T, error)
 }
 
 // MapNotFound converts sql.ErrNoRows (direct or wrapped) into a 404 Not Found
-// *StatusError with msg, leaving nil and all other errors unchanged.
+// *web.StatusError with msg, leaving nil and all other errors unchanged.
 func MapNotFound(err error, msg string) error {
 	if errors.Is(err, sql.ErrNoRows) {
-		return NotFound(msg)
+		return web.NotFound(msg)
 	}
 
 	return err
